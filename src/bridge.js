@@ -60,8 +60,74 @@
       });
     } else if (d.__waas === "uiReady") {
       send({ waas: "pageReady" });
+    } else if (d.__waas === "ytFetch" && typeof d.reqId === "string") {
+      ytFetch(d.reqId, String(d.url || ""));
+    } else if (d.__waas === "ytCancel" && typeof d.reqId === "string") {
+      ytCancel(d.reqId);
     }
   });
+
+  const YT_CHUNK = 4 * 1024 * 1024;
+  const ytJobs = new Map();
+
+  const ask = (msg) => new Promise((resolve) => {
+    if (!alive()) return resolve({ ok: false, code: "extension" });
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        const err = chrome.runtime.lastError;
+        resolve(err || !res ? { ok: false, code: "extension", message: err ? err.message : "" } : res);
+      });
+    } catch (e) {
+      dead = true;
+      resolve({ ok: false, code: "extension" });
+    }
+  });
+
+  async function ytFetch(reqId, url) {
+    const job = { id: null, cancelled: false };
+    ytJobs.set(reqId, job);
+    const post = (data, transfer) => window.postMessage({ __waas: "ytEvent", reqId, ...data }, location.origin, transfer || []);
+    const fail = (r) => { if (!job.cancelled) post({ type: "error", code: r.code || "error", message: r.message || "" }); };
+    try {
+      const created = await ask({ waas: "yt:create", url });
+      if (!created.ok) return fail(created);
+      job.id = created.id;
+      if (job.cancelled) return ask({ waas: "yt:cancel", id: job.id });
+      let info = null;
+      for (;;) {
+        info = await ask({ waas: "yt:status", id: job.id });
+        if (job.cancelled) return;
+        if (!info.ok) return fail(info);
+        if (info.state === "error") return fail({ code: info.code || "download", message: info.error });
+        if (info.state === "done") break;
+        post({ type: "progress", stage: info.state, fraction: info.progress || 0 });
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const total = info.bytes;
+      const out = new Uint8Array(total);
+      let at = 0;
+      while (at < total) {
+        const part = await ask({ waas: "yt:chunk", id: job.id, start: at, length: Math.min(YT_CHUNK, total - at) });
+        if (job.cancelled) return;
+        if (!part.ok) return fail(part);
+        const bin = atob(part.data);
+        if (!bin.length || at + bin.length > total) return fail({ code: "helper", message: "Unexpected chunk size" });
+        for (let i = 0; i < bin.length; i++) out[at + i] = bin.charCodeAt(i);
+        at += bin.length;
+        post({ type: "progress", stage: "transfer", fraction: at / total });
+      }
+      post({ type: "done", buffer: out.buffer, name: info.name, mime: info.mime }, [out.buffer]);
+    } finally {
+      ytJobs.delete(reqId);
+    }
+  }
+
+  function ytCancel(reqId) {
+    const job = ytJobs.get(reqId);
+    if (!job) return;
+    job.cancelled = true;
+    if (job.id) ask({ waas: "yt:cancel", id: job.id });
+  }
 
   safe(() => chrome.runtime.onMessage.addListener((msg) => {
     if (msg && msg.waas === "togglePanel") window.postMessage({ __waas: "togglePanel" }, location.origin);

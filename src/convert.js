@@ -98,9 +98,12 @@
   function drawFrame(ctx, v, mode, side) {
     const vw = srcW(v), vh = srcH(v);
     ctx.clearRect(0, 0, side, side);
-    const s = mode === "recortar" ? Math.max(side / vw, side / vh) : Math.min(side / vw, side / vh);
+    const crop = mode === "recortar" || (!!mode && mode.kind === "recortar");
+    const s = crop ? Math.max(side / vw, side / vh) : Math.min(side / vw, side / vh);
     const w = vw * s, h = vh * s;
-    ctx.drawImage(v, (side - w) / 2, (side - h) / 2, w, h);
+    const px = crop && Number.isFinite(mode.x) ? Math.max(0, Math.min(1, mode.x)) : 0.5;
+    const py = crop && Number.isFinite(mode.y) ? Math.max(0, Math.min(1, mode.y)) : 0.5;
+    ctx.drawImage(v, (side - w) * px, (side - h) * py, w, h);
   }
 
   async function probeVideo(file) {

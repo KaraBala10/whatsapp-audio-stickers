@@ -44,3 +44,47 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     chrome.tabs.sendMessage(sender.tab.id, { waas: "togglePanel" }).catch(() => {});
   }
 });
+
+const HELPER = "http://127.0.0.1:47615";
+const CHUNK_BYTES = 4 * 1024 * 1024;
+
+function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+async function helperJson(path, init = {}) {
+  const res = await fetch(HELPER + path, { ...init, headers: { "X-WAAS": "1", ...(init.headers || {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return { ok: false, code: data.code || "helper", message: data.error || "HTTP " + res.status };
+  return { ok: true, ...data };
+}
+
+async function youtubeRequest(msg) {
+  try {
+    if (msg.waas === "yt:create") {
+      return await helperJson("/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: String(msg.url || "") }) });
+    }
+    const id = encodeURIComponent(String(msg.id || ""));
+    if (msg.waas === "yt:status") return await helperJson("/jobs/" + id);
+    if (msg.waas === "yt:cancel") return await helperJson("/jobs/" + id, { method: "DELETE" });
+    if (msg.waas === "yt:chunk") {
+      const start = Math.max(0, Math.floor(+msg.start || 0));
+      const end = start + Math.min(CHUNK_BYTES, Math.max(1, Math.floor(+msg.length || CHUNK_BYTES))) - 1;
+      const res = await fetch(HELPER + "/jobs/" + id + "/file", { headers: { "X-WAAS": "1", Range: `bytes=${start}-${end}` } });
+      if (res.status !== 206 && res.status !== 200) return { ok: false, code: "helper", message: "HTTP " + res.status };
+      return { ok: true, data: toBase64(await res.arrayBuffer()) };
+    }
+    return { ok: false, code: "bad-request", message: "Unknown request" };
+  } catch (e) {
+    return { ok: false, code: "no-helper", message: String((e && e.message) || e) };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg.waas !== "string" || !msg.waas.startsWith("yt:")) return;
+  youtubeRequest(msg).then(sendResponse);
+  return true;
+});
